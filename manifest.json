@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "PWRH - Password Rule Helper",
+  "version": "0.1.0",
+  "description": "비밀번호 입력란 포커스 시 비밀번호 생성 규칙을 자동 조회·저장하고 날짜와 함께 드래그 가능한 인라인 팝업으로 표시합니다.",
+  "permissions": [
+    "storage"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "styles.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

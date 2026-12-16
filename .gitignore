@@ -1,0 +1,30 @@
+# Environment & Secrets
+.env
+.env.*
+*.pem
+*.key
+*.crt
+*.p12
+
+# Dependencies & Build Artifacts
+node_modules/
+dist/
+build/
+coverage/
+*.zip
+*.crx
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Logs & Temp Files
+*.log
+npm-debug.log*
+tmp/
+temp/
