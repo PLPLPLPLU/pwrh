@@ -23,6 +23,33 @@
     "필수"
   ];
 
+  const CHANGE_CONTEXT_URL_KEYWORDS = [
+    "signup",
+    "sign-up",
+    "register",
+    "join",
+    "reset",
+    "change-password",
+    "password-change",
+    "update-password",
+    "find-pw",
+    "forgot"
+  ];
+
+  const CHANGE_CONTEXT_TEXT_KEYWORDS = [
+    "회원가입",
+    "가입하기",
+    "비밀번호 변경",
+    "비밀번호 재설정",
+    "새 비밀번호",
+    "비밀번호 찾기",
+    "sign up",
+    "create account",
+    "reset password",
+    "change password",
+    "new password"
+  ];
+
   const SECOND_LEVEL_TLDS = new Set([
     "co.kr",
     "go.kr",
@@ -50,6 +77,7 @@
     "com.br"
   ]);
 
+  const notifiedPendingDomainsInMemory = new Set();
   let popupEl = null;
   let hasUserDragged = false;
 
@@ -87,9 +115,31 @@
       domain,
       rules: [],
       pendingRules: [],
+      deletedRules: [],
       updatedAt: "",
       popupPosition: null,
       aliases: []
+    };
+  }
+
+  function normalizeRecord(domain, raw) {
+    const base = createEmptyRecord(domain);
+    if (!raw || typeof raw !== "object") {
+      return base;
+    }
+    return {
+      domain,
+      rules: Array.isArray(raw.rules) ? Array.from(new Set(raw.rules)) : [],
+      pendingRules: Array.isArray(raw.pendingRules) ? Array.from(new Set(raw.pendingRules)) : [],
+      deletedRules: Array.isArray(raw.deletedRules) ? Array.from(new Set(raw.deletedRules)) : [],
+      updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : "",
+      popupPosition:
+        raw.popupPosition &&
+        typeof raw.popupPosition.left === "number" &&
+        typeof raw.popupPosition.top === "number"
+          ? { left: raw.popupPosition.left, top: raw.popupPosition.top }
+          : null,
+      aliases: Array.isArray(raw.aliases) ? raw.aliases : []
     };
   }
 
@@ -109,28 +159,83 @@
     });
   }
 
-  function saveDomainRecord(domain, rules) {
+  function writeDomainRecord(domain, nextRecord) {
     return new Promise((resolve) => {
       if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) {
-        resolve(null);
+        resolve(nextRecord);
         return;
       }
       loadAllRecords().then((records) => {
-        const existing = records[domain] || createEmptyRecord(domain);
-        const updatedRecord = {
-          domain,
-          rules: Array.from(new Set(rules)),
-          pendingRules: Array.isArray(existing.pendingRules) ? existing.pendingRules : [],
-          updatedAt: getTodayDateString(),
-          popupPosition: existing.popupPosition || null,
-          aliases: Array.isArray(existing.aliases) ? existing.aliases : []
-        };
-        records[domain] = updatedRecord;
+        records[domain] = nextRecord;
         chrome.storage.local.set({ [STORAGE_KEY]: records }, () => {
-          resolve(updatedRecord);
+          resolve(nextRecord);
         });
       });
     });
+  }
+
+  function saveDomainRules(domain, rules) {
+    return loadAllRecords().then((records) => {
+      const existing = normalizeRecord(domain, records[domain]);
+      const nextRecord = {
+        ...existing,
+        rules: Array.from(new Set(rules)),
+        pendingRules: [],
+        updatedAt: getTodayDateString()
+      };
+      return writeDomainRecord(domain, nextRecord);
+    });
+  }
+
+  function savePopupPosition(domain, position) {
+    if (!domain || !position) {
+      return Promise.resolve(null);
+    }
+    return loadAllRecords().then((records) => {
+      const existing = normalizeRecord(domain, records[domain]);
+      const nextRecord = {
+        ...existing,
+        popupPosition: {
+          left: Math.round(position.left),
+          top: Math.round(position.top)
+        }
+      };
+      return writeDomainRecord(domain, nextRecord);
+    });
+  }
+
+  function areRuleSetsEqual(listA, listB) {
+    const setA = new Set(listA);
+    const setB = new Set(listB);
+    if (setA.size !== setB.size) {
+      return false;
+    }
+    for (const item of setA) {
+      if (!setB.has(item)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasNotifiedPendingInSession(domain) {
+    if (notifiedPendingDomainsInMemory.has(domain)) {
+      return true;
+    }
+    try {
+      return window.sessionStorage.getItem(`pwrh_pending_${domain}`) === "1";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function markNotifiedPendingInSession(domain) {
+    notifiedPendingDomainsInMemory.add(domain);
+    try {
+      window.sessionStorage.setItem(`pwrh_pending_${domain}`, "1");
+    } catch (_) {
+      // Ignore sessionStorage restrictions on third-party or sandboxed frames.
+    }
   }
 
   function normalizeText(text) {
@@ -251,6 +356,44 @@
     return rules;
   }
 
+  function isPasswordChangeOrSignupContext(input) {
+    const autocomplete = (input.getAttribute("autocomplete") || "").toLowerCase();
+    if (autocomplete === "new-password") {
+      return true;
+    }
+
+    const form = input.closest("form");
+    const passwordInputs = form
+      ? form.querySelectorAll('input[type="password"]')
+      : document.querySelectorAll('input[type="password"]');
+    if (passwordInputs.length >= 2) {
+      return true;
+    }
+
+    const urlLower = (window.location.pathname + window.location.search).toLowerCase();
+    if (CHANGE_CONTEXT_URL_KEYWORDS.some((kw) => urlLower.includes(kw))) {
+      return true;
+    }
+
+    const contextScope = form || input.parentElement;
+    if (contextScope) {
+      const headingAndButtons = contextScope.querySelectorAll(
+        "h1, h2, h3, h4, button, input[type='submit'], [role='button']"
+      );
+      for (const el of headingAndButtons) {
+        if (el.closest(`#${POPUP_ID}`)) {
+          continue;
+        }
+        const labelText = normalizeText(el.textContent || el.getAttribute("value") || "").toLowerCase();
+        if (CHANGE_CONTEXT_TEXT_KEYWORDS.some((kw) => labelText.includes(kw))) {
+          return true;
+        }
+      }
+    }
+
+    return false;
+  }
+
   function clampPosition(left, top, width, height) {
     const maxLeft = Math.max(VIEWPORT_MARGIN, window.innerWidth - width - VIEWPORT_MARGIN);
     const maxTop = Math.max(VIEWPORT_MARGIN, window.innerHeight - height - VIEWPORT_MARGIN);
@@ -260,16 +403,33 @@
     };
   }
 
-  function positionPopupNearInput(input) {
+  function applyPopupPosition(input, savedPosition) {
     if (!popupEl || hasUserDragged) {
       return;
     }
-    const inputRect = input.getBoundingClientRect();
+
     const popupRect = popupEl.getBoundingClientRect();
-    const popupWidth = popupRect.width || 300;
+    const popupWidth = popupRect.width || 310;
     const popupHeight = popupRect.height || 180;
 
-    let preferredLeft = inputRect.left;
+    if (
+      savedPosition &&
+      typeof savedPosition.left === "number" &&
+      typeof savedPosition.top === "number"
+    ) {
+      const restored = clampPosition(
+        savedPosition.left,
+        savedPosition.top,
+        popupWidth,
+        popupHeight
+      );
+      popupEl.style.left = `${restored.left}px`;
+      popupEl.style.top = `${restored.top}px`;
+      return;
+    }
+
+    const inputRect = input.getBoundingClientRect();
+    const preferredLeft = inputRect.left;
     let preferredTop = inputRect.bottom + 8;
 
     if (preferredTop + popupHeight > window.innerHeight - VIEWPORT_MARGIN) {
@@ -281,7 +441,7 @@
     popupEl.style.top = `${clamped.top}px`;
   }
 
-  function makeDraggable(headerEl, containerEl) {
+  function makeDraggable(headerEl, containerEl, domain) {
     let isDragging = false;
     let offsetX = 0;
     let offsetY = 0;
@@ -309,6 +469,9 @@
       headerEl.classList.remove("pwrh-dragging");
       document.removeEventListener("mousemove", onMouseMove);
       document.removeEventListener("mouseup", onMouseUp);
+
+      const rect = containerEl.getBoundingClientRect();
+      savePopupPosition(domain, { left: rect.left, top: rect.top });
     }
 
     headerEl.addEventListener("mousedown", (event) => {
@@ -378,38 +541,122 @@
     container.appendChild(body);
     document.documentElement.appendChild(container);
 
-    makeDraggable(header, container);
+    makeDraggable(header, container, domain);
     popupEl = container;
     return { container, body };
   }
 
-  function renderSavedRulesView(body, record) {
-    while (body.firstChild) {
-      body.removeChild(body.firstChild);
+  function clearElement(el) {
+    while (el.firstChild) {
+      el.removeChild(el.firstChild);
     }
+  }
+
+  function renderSavedRulesView(body, record, input, options) {
+    const showPendingNotice = Boolean(options && options.showPendingNotice);
+    clearElement(body);
 
     const meta = document.createElement("div");
     meta.className = "pwrh-meta";
     meta.textContent = `마지막 기록 날짜: ${record.updatedAt}`;
     body.appendChild(meta);
 
-    const list = document.createElement("ul");
-    list.className = "pwrh-rule-list";
+    if (record.rules.length > 0) {
+      const list = document.createElement("ul");
+      list.className = "pwrh-rule-list";
 
-    record.rules.forEach((rule) => {
-      const item = document.createElement("li");
-      item.className = "pwrh-rule-item";
-      item.textContent = rule;
-      list.appendChild(item);
-    });
+      record.rules.forEach((rule) => {
+        const item = document.createElement("li");
+        item.className = "pwrh-rule-item";
 
-    body.appendChild(list);
+        const ruleSpan = document.createElement("span");
+        ruleSpan.className = "pwrh-rule-text";
+        ruleSpan.textContent = rule;
+
+        const deleteBtn = document.createElement("button");
+        deleteBtn.type = "button";
+        deleteBtn.className = "pwrh-rule-delete-btn";
+        deleteBtn.setAttribute("aria-label", "규칙 삭제");
+        deleteBtn.textContent = "×";
+        deleteBtn.addEventListener("click", async () => {
+          const allRecords = await loadAllRecords();
+          const current = normalizeRecord(record.domain, allRecords[record.domain]);
+          const nextRules = current.rules.filter((r) => r !== rule);
+          const nextDeleted = Array.from(new Set([...current.deletedRules, rule]));
+          const updated = await writeDomainRecord(record.domain, {
+            ...current,
+            rules: nextRules,
+            deletedRules: nextDeleted
+          });
+          if (updated.rules.length === 0) {
+            renderManualInputView(body, record.domain, input);
+            applyPopupPosition(input, updated.popupPosition);
+          } else {
+            renderSavedRulesView(body, updated, input, { showPendingNotice });
+          }
+        });
+
+        item.appendChild(ruleSpan);
+        item.appendChild(deleteBtn);
+        list.appendChild(item);
+      });
+
+      body.appendChild(list);
+    }
+
+    if (showPendingNotice && record.pendingRules.length > 0) {
+      const pendingBox = document.createElement("div");
+      pendingBox.className = "pwrh-pending-box";
+
+      const pendingHeader = document.createElement("div");
+      pendingHeader.className = "pwrh-pending-title";
+      pendingHeader.textContent = "변경 감지된 안내 (기존 비밀번호 기준 유지 중)";
+      pendingBox.appendChild(pendingHeader);
+
+      const pendingList = document.createElement("ul");
+      pendingList.className = "pwrh-pending-list";
+
+      record.pendingRules.forEach((pendingRule) => {
+        const li = document.createElement("li");
+        li.className = "pwrh-pending-item";
+        li.textContent = pendingRule;
+        pendingList.appendChild(li);
+      });
+      pendingBox.appendChild(pendingList);
+
+      const replaceActions = document.createElement("div");
+      replaceActions.className = "pwrh-pending-actions";
+
+      const replaceBtn = document.createElement("button");
+      replaceBtn.type = "button";
+      replaceBtn.className = "pwrh-replace-btn";
+      replaceBtn.textContent = "새 규칙으로 교체";
+      replaceBtn.addEventListener("click", async () => {
+        const allRecords = await loadAllRecords();
+        const current = normalizeRecord(record.domain, allRecords[record.domain]);
+        const promotedRules =
+          current.pendingRules.length > 0 ? current.pendingRules : record.pendingRules;
+        const promotedSet = new Set(promotedRules);
+        const nextDeleted = current.deletedRules.filter((r) => !promotedSet.has(r));
+        const promotedRecord = await writeDomainRecord(record.domain, {
+          ...current,
+          rules: Array.from(promotedSet),
+          pendingRules: [],
+          deletedRules: nextDeleted,
+          updatedAt: getTodayDateString()
+        });
+        renderSavedRulesView(body, promotedRecord, input, { showPendingNotice: false });
+        applyPopupPosition(input, promotedRecord.popupPosition);
+      });
+
+      replaceActions.appendChild(replaceBtn);
+      pendingBox.appendChild(replaceActions);
+      body.appendChild(pendingBox);
+    }
   }
 
   function renderManualInputView(body, domain, input) {
-    while (body.firstChild) {
-      body.removeChild(body.firstChild);
-    }
+    clearElement(body);
 
     const notice = document.createElement("p");
     notice.className = "pwrh-notice";
@@ -445,16 +692,77 @@
         return;
       }
 
-      saveDomainRecord(domain, lines).then((savedRecord) => {
+      saveDomainRules(domain, lines).then((savedRecord) => {
         if (savedRecord) {
-          renderSavedRulesView(body, savedRecord);
-          positionPopupNearInput(input);
+          renderSavedRulesView(body, savedRecord, input, { showPendingNotice: false });
+          applyPopupPosition(input, savedRecord.popupPosition);
         }
       });
     });
 
     actions.appendChild(saveBtn);
     body.appendChild(actions);
+  }
+
+  async function processDomainRules(domain, input) {
+    const allRecords = await loadAllRecords();
+    let record = normalizeRecord(domain, allRecords[domain]);
+    const extractedRules = extractPasswordRules(input);
+
+    // 1) Restore any previously deleted rules that reappear on the page silently.
+    if (record.deletedRules.length > 0 && extractedRules.length > 0) {
+      const extractedSet = new Set(extractedRules);
+      const restored = record.deletedRules.filter((r) => extractedSet.has(r));
+      if (restored.length > 0) {
+        const restoredSet = new Set(restored);
+        record = await writeDomainRecord(domain, {
+          ...record,
+          rules: Array.from(new Set([...record.rules, ...restored])),
+          deletedRules: record.deletedRules.filter((r) => !restoredSet.has(r))
+        });
+      }
+    }
+
+    const deletedSet = new Set(record.deletedRules);
+    const activeExtracted = extractedRules.filter((r) => !deletedSet.has(r));
+
+    // 2) No saved rules yet: save immediately if extraction succeeded.
+    if (record.rules.length === 0) {
+      if (activeExtracted.length > 0) {
+        const saved = await saveDomainRules(domain, activeExtracted);
+        return { record: saved, showPendingNotice: false };
+      }
+      return { record, showPendingNotice: false };
+    }
+
+    // 3) Existing rules present: check if extracted rules differ from saved rules.
+    if (activeExtracted.length > 0 && !areRuleSetsEqual(record.rules, activeExtracted)) {
+      if (isPasswordChangeOrSignupContext(input)) {
+        // Promote new rules officially in signup/change/reset context.
+        const promoted = await writeDomainRecord(domain, {
+          ...record,
+          rules: Array.from(new Set(activeExtracted)),
+          pendingRules: [],
+          updatedAt: getTodayDateString()
+        });
+        return { record: promoted, showPendingNotice: false };
+      }
+
+      // Normal login context: preserve baseline rules & updatedAt, store pendingRules.
+      if (!areRuleSetsEqual(record.pendingRules, activeExtracted)) {
+        record = await writeDomainRecord(domain, {
+          ...record,
+          pendingRules: Array.from(new Set(activeExtracted))
+        });
+      }
+
+      if (!hasNotifiedPendingInSession(domain)) {
+        markNotifiedPendingInSession(domain);
+        return { record, showPendingNotice: true };
+      }
+    }
+
+    return { record, showPendingNotice: false };
   }
 
   async function handlePasswordFocus(event) {
@@ -468,32 +776,17 @@
       return;
     }
 
-    const allRecords = await loadAllRecords();
-    const existingRecord = allRecords[domain];
-
+    const { record, showPendingNotice } = await processDomainRules(domain, input);
     const { body } = createPopupShell(domain);
 
-    if (existingRecord && Array.isArray(existingRecord.rules) && existingRecord.rules.length > 0) {
-      renderSavedRulesView(body, existingRecord);
-      positionPopupNearInput(input);
-      return;
-    }
-
-    const extractedRules = extractPasswordRules(input);
-    if (extractedRules.length > 0) {
-      const savedRecord = await saveDomainRecord(domain, extractedRules);
-      const displayRecord = savedRecord || {
-        domain,
-        rules: extractedRules,
-        updatedAt: getTodayDateString()
-      };
-      renderSavedRulesView(body, displayRecord);
-      positionPopupNearInput(input);
+    if (record.rules.length > 0) {
+      renderSavedRulesView(body, record, input, { showPendingNotice });
+      applyPopupPosition(input, record.popupPosition);
       return;
     }
 
     renderManualInputView(body, domain, input);
-    positionPopupNearInput(input);
+    applyPopupPosition(input, record.popupPosition);
   }
 
   function bindPasswordInput(input) {
