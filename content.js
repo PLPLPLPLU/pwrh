@@ -159,6 +159,20 @@
     });
   }
 
+  function resolveCanonicalDomain(allRecords, domain) {
+    if (allRecords && allRecords[domain]) {
+      return domain;
+    }
+    if (allRecords && typeof allRecords === "object") {
+      for (const [key, rec] of Object.entries(allRecords)) {
+        if (rec && Array.isArray(rec.aliases) && rec.aliases.includes(domain)) {
+          return key;
+        }
+      }
+    }
+    return domain;
+  }
+
   function writeDomainRecord(domain, nextRecord) {
     return new Promise((resolve) => {
       if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) {
@@ -565,7 +579,7 @@
       const list = document.createElement("ul");
       list.className = "pwrh-rule-list";
 
-      record.rules.forEach((rule) => {
+      record.rules.forEach((rule, index) => {
         const item = document.createElement("li");
         item.className = "pwrh-rule-item";
 
@@ -573,11 +587,68 @@
         ruleSpan.className = "pwrh-rule-text";
         ruleSpan.textContent = rule;
 
+        const btnGroup = document.createElement("div");
+        btnGroup.className = "pwrh-rule-btns";
+
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "pwrh-rule-edit-btn";
+        editBtn.setAttribute("aria-label", "규칙 수정");
+        editBtn.textContent = "✎";
+
         const deleteBtn = document.createElement("button");
         deleteBtn.type = "button";
         deleteBtn.className = "pwrh-rule-delete-btn";
         deleteBtn.setAttribute("aria-label", "규칙 삭제");
         deleteBtn.textContent = "×";
+
+        editBtn.addEventListener("click", () => {
+          clearElement(item);
+          item.className = "pwrh-rule-item pwrh-rule-editing";
+
+          const editInput = document.createElement("input");
+          editInput.type = "text";
+          editInput.className = "pwrh-rule-edit-input";
+          editInput.value = rule;
+
+          const saveEditBtn = document.createElement("button");
+          saveEditBtn.type = "button";
+          saveEditBtn.className = "pwrh-inline-save-btn";
+          saveEditBtn.textContent = "저장";
+
+          const cancelEditBtn = document.createElement("button");
+          cancelEditBtn.type = "button";
+          cancelEditBtn.className = "pwrh-inline-cancel-btn";
+          cancelEditBtn.textContent = "취소";
+
+          saveEditBtn.addEventListener("click", async () => {
+            const nextText = normalizeText(editInput.value);
+            if (!nextText) {
+              return;
+            }
+            const allRecords = await loadAllRecords();
+            const current = normalizeRecord(record.domain, allRecords[record.domain]);
+            const nextRules = current.rules.map((r, i) => (i === index ? nextText : r));
+            const nextDeleted = current.deletedRules.filter((r) => r !== nextText);
+            const updated = await writeDomainRecord(record.domain, {
+              ...current,
+              rules: Array.from(new Set(nextRules)),
+              deletedRules: nextDeleted,
+              updatedAt: getTodayDateString()
+            });
+            renderSavedRulesView(body, updated, input, { showPendingNotice });
+          });
+
+          cancelEditBtn.addEventListener("click", () => {
+            renderSavedRulesView(body, record, input, { showPendingNotice });
+          });
+
+          item.appendChild(editInput);
+          item.appendChild(saveEditBtn);
+          item.appendChild(cancelEditBtn);
+          editInput.focus();
+        });
+
         deleteBtn.addEventListener("click", async () => {
           const allRecords = await loadAllRecords();
           const current = normalizeRecord(record.domain, allRecords[record.domain]);
@@ -596,12 +667,69 @@
           }
         });
 
+        btnGroup.appendChild(editBtn);
+        btnGroup.appendChild(deleteBtn);
         item.appendChild(ruleSpan);
-        item.appendChild(deleteBtn);
+        item.appendChild(btnGroup);
         list.appendChild(item);
       });
 
       body.appendChild(list);
+
+      const addRow = document.createElement("div");
+      addRow.className = "pwrh-add-rule-row";
+
+      const addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "pwrh-add-rule-btn";
+      addBtn.textContent = "+ 규칙 추가";
+
+      addBtn.addEventListener("click", () => {
+        clearElement(addRow);
+        const addInput = document.createElement("input");
+        addInput.type = "text";
+        addInput.className = "pwrh-rule-edit-input";
+        addInput.placeholder = "새 규칙 입력";
+
+        const confirmBtn = document.createElement("button");
+        confirmBtn.type = "button";
+        confirmBtn.className = "pwrh-inline-save-btn";
+        confirmBtn.textContent = "추가";
+
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "pwrh-inline-cancel-btn";
+        cancelBtn.textContent = "취소";
+
+        confirmBtn.addEventListener("click", async () => {
+          const newRule = normalizeText(addInput.value);
+          if (!newRule) {
+            return;
+          }
+          const allRecords = await loadAllRecords();
+          const current = normalizeRecord(record.domain, allRecords[record.domain]);
+          const nextDeleted = current.deletedRules.filter((r) => r !== newRule);
+          const updated = await writeDomainRecord(record.domain, {
+            ...current,
+            rules: Array.from(new Set([...current.rules, newRule])),
+            deletedRules: nextDeleted,
+            updatedAt: getTodayDateString()
+          });
+          renderSavedRulesView(body, updated, input, { showPendingNotice });
+        });
+
+        cancelBtn.addEventListener("click", () => {
+          renderSavedRulesView(body, record, input, { showPendingNotice });
+        });
+
+        addRow.appendChild(addInput);
+        addRow.appendChild(confirmBtn);
+        addRow.appendChild(cancelBtn);
+        addInput.focus();
+      });
+
+      addRow.appendChild(addBtn);
+      body.appendChild(addRow);
     }
 
     if (showPendingNotice && record.pendingRules.length > 0) {
@@ -771,10 +899,13 @@
       return;
     }
 
-    const domain = extractRootDomain(window.location.hostname);
-    if (!domain) {
+    const rawDomain = extractRootDomain(window.location.hostname);
+    if (!rawDomain) {
       return;
     }
+
+    const allRecords = await loadAllRecords();
+    const domain = resolveCanonicalDomain(allRecords, rawDomain);
 
     const { record, showPendingNotice } = await processDomainRules(domain, input);
     const { body } = createPopupShell(domain);

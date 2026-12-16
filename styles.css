@@ -116,12 +116,20 @@
   flex: 1;
 }
 
+.pwrh-rule-btns {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.pwrh-rule-edit-btn,
 .pwrh-rule-delete-btn {
   appearance: none;
   border: none;
   background: transparent;
   color: #94a3b8;
-  font-size: 14px;
+  font-size: 13px;
   line-height: 1.2;
   padding: 0 4px;
   cursor: pointer;
@@ -129,9 +137,82 @@
   flex-shrink: 0;
 }
 
+.pwrh-rule-edit-btn:hover {
+  color: #1e293b;
+  background: #f1f5f9;
+}
+
 .pwrh-rule-delete-btn:hover {
   color: #dc2626;
   background: #fee2e2;
+}
+
+.pwrh-rule-editing {
+  align-items: center;
+}
+
+.pwrh-rule-edit-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 12px;
+  color: #0f172a;
+  background: #ffffff;
+}
+
+.pwrh-inline-save-btn,
+.pwrh-inline-cancel-btn {
+  appearance: none;
+  border: none;
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.pwrh-inline-save-btn {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.pwrh-inline-save-btn:hover {
+  background: #1d4ed8;
+}
+
+.pwrh-inline-cancel-btn {
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.pwrh-inline-cancel-btn:hover {
+  background: #cbd5e1;
+}
+
+.pwrh-add-rule-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.pwrh-add-rule-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: #2563eb;
+  cursor: pointer;
+}
+
+.pwrh-add-rule-btn:hover {
+  text-decoration: underline;
 }
 
 .pwrh-pending-box {

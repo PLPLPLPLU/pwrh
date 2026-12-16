@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PWRH - 비밀번호 규칙 관리</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body class="pwrh-ext-body">
+  <header class="pwrh-ext-header">
+    <div class="pwrh-ext-title-row">
+      <h1 class="pwrh-ext-title">PWRH</h1>
+      <span class="pwrh-ext-subtitle">비밀번호 규칙 저장소</span>
+    </div>
+    <div class="pwrh-ext-backup-actions">
+      <button type="button" id="pwrh-export-btn" class="pwrh-ext-btn pwrh-ext-btn-secondary">JSON 내보내기</button>
+      <button type="button" id="pwrh-import-btn" class="pwrh-ext-btn pwrh-ext-btn-secondary">JSON 가져오기</button>
+      <input type="file" id="pwrh-import-file" accept=".json,application/json" hidden>
+    </div>
+  </header>
+
+  <div class="pwrh-ext-toolbar">
+    <input
+      type="search"
+      id="pwrh-search-input"
+      class="pwrh-ext-search"
+      placeholder="도메인 또는 규칙 검색..."
+      aria-label="도메인 또는 규칙 검색"
+    >
+  </div>
+
+  <div id="pwrh-status-banner" class="pwrh-ext-status" hidden></div>
+
+  <main id="pwrh-site-list" class="pwrh-ext-list"></main>
+
+  <script src="popup.js"></script>
+</body>
+</html>

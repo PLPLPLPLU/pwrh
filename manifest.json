@@ -6,6 +6,10 @@
   "permissions": [
     "storage"
   ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "PWRH - 저장된 비밀번호 규칙"
+  },
   "content_scripts": [
     {
       "matches": [
