@@ -28,3 +28,7 @@ Desktop.ini
 npm-debug.log*
 tmp/
 temp/
+
+# Local Test Fixtures
+test-fixture.html
+

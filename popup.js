@@ -1,156 +1,285 @@
 (function () {
   "use strict";
 
-  const STORAGE_KEY = "pwrh_records";
+  const {
+    getTodayDateString,
+    normalizeText,
+    extractRootDomain,
+    uniqueStringList,
+    normalizeRecord,
+    loadAllRecords,
+    saveAllRecords: persistAllRecords,
+    clearElement,
+    createButton
+  } = window.PWGShared;
 
-  const SECOND_LEVEL_TLDS = new Set([
-    "co.kr",
-    "go.kr",
-    "ac.kr",
-    "or.kr",
-    "ne.kr",
-    "re.kr",
-    "pe.kr",
-    "mil.kr",
-    "co.uk",
-    "org.uk",
-    "ac.uk",
-    "gov.uk",
-    "co.jp",
-    "ne.jp",
-    "or.jp",
-    "ac.jp",
-    "com.au",
-    "net.au",
-    "org.au",
-    "com.cn",
-    "net.cn",
-    "org.cn",
-    "com.tw",
-    "com.br"
-  ]);
-
-  const searchInput = document.getElementById("pwrh-search-input");
-  const siteListEl = document.getElementById("pwrh-site-list");
-  const statusBannerEl = document.getElementById("pwrh-status-banner");
-  const exportBtn = document.getElementById("pwrh-export-btn");
-  const importBtn = document.getElementById("pwrh-import-btn");
-  const importFileInput = document.getElementById("pwrh-import-file");
+  const searchInput = document.getElementById("pwg-search-input");
+  const siteListEl = document.getElementById("pwg-site-list");
+  const statusBannerEl = document.getElementById("pwg-status-banner");
+  const exportBtn = document.getElementById("pwg-export-btn");
+  const importBtn = document.getElementById("pwg-import-btn");
+  const importFileInput = document.getElementById("pwg-import-file");
 
   let allRecordsCache = {};
-
-  function getTodayDateString() {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, "0");
-    const day = String(now.getDate()).padStart(2, "0");
-    return `${year}-${month}-${day}`;
-  }
-
-  function normalizeText(text) {
-    return String(text || "").replace(/\s+/g, " ").trim();
-  }
-
-  function extractRootDomain(rawHost) {
-    if (!rawHost) {
-      return "";
-    }
-    let clean = String(rawHost).toLowerCase().trim();
-    clean = clean.replace(/^https?:\/\//, "").split("/")[0].split(":")[0].replace(/\.$/, "");
-    if (!clean) {
-      return "";
-    }
-    if (clean === "localhost" || /^\d{1,3}(\.\d{1,3}){3}$/.test(clean)) {
-      return clean;
-    }
-
-    const parts = clean.split(".").filter(Boolean);
-    if (parts.length <= 2) {
-      return clean;
-    }
-
-    const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
-    if (SECOND_LEVEL_TLDS.has(lastTwo) && parts.length >= 3) {
-      return parts.slice(-3).join(".");
-    }
-    return parts.slice(-2).join(".");
-  }
-
-  function sanitizeRecord(domain, raw) {
-    if (!domain || !raw || typeof raw !== "object") {
-      return null;
-    }
-    const rules = Array.isArray(raw.rules)
-      ? Array.from(new Set(raw.rules.filter((r) => typeof r === "string").map(normalizeText).filter(Boolean)))
-      : [];
-    const pendingRules = Array.isArray(raw.pendingRules)
-      ? Array.from(new Set(raw.pendingRules.filter((r) => typeof r === "string").map(normalizeText).filter(Boolean)))
-      : [];
-    const deletedRules = Array.isArray(raw.deletedRules)
-      ? Array.from(new Set(raw.deletedRules.filter((r) => typeof r === "string").map(normalizeText).filter(Boolean)))
-      : [];
-    const aliases = Array.isArray(raw.aliases)
-      ? Array.from(
-          new Set(
-            raw.aliases
-              .filter((a) => typeof a === "string")
-              .map(extractRootDomain)
-              .filter((a) => a && a !== domain)
-          )
-        )
-      : [];
-    const updatedAt = typeof raw.updatedAt === "string" ? raw.updatedAt.slice(0, 20) : "";
-    const popupPosition =
-      raw.popupPosition &&
-      typeof raw.popupPosition.left === "number" &&
-      typeof raw.popupPosition.top === "number"
-        ? { left: Math.round(raw.popupPosition.left), top: Math.round(raw.popupPosition.top) }
-        : null;
-
-    return {
-      domain,
-      rules,
-      pendingRules,
-      deletedRules,
-      updatedAt,
-      popupPosition,
-      aliases
-    };
-  }
 
   function showStatus(message, isError) {
     statusBannerEl.textContent = message;
     statusBannerEl.hidden = false;
-    statusBannerEl.classList.toggle("pwrh-ext-status-error", Boolean(isError));
+    statusBannerEl.classList.toggle("pwg-ext-status-error", Boolean(isError));
   }
 
   function clearStatus() {
     statusBannerEl.hidden = true;
     statusBannerEl.textContent = "";
-    statusBannerEl.classList.remove("pwrh-ext-status-error");
+    statusBannerEl.classList.remove("pwg-ext-status-error");
   }
 
-  function clearElement(el) {
-    while (el.firstChild) {
-      el.removeChild(el.firstChild);
+  async function saveAllRecords(records) {
+    await persistAllRecords(records);
+    allRecordsCache = records;
+  }
+
+  async function updateRecord(domain, updater) {
+    const current = normalizeRecord(domain, allRecordsCache[domain]);
+    const next = updater(current);
+    await saveAllRecords({ ...allRecordsCache, [domain]: next });
+    renderSiteList();
+  }
+
+  function mountInlineEditRow(container, { initialValue, placeholder, saveLabel, onSave }) {
+    clearElement(container);
+    const row = document.createElement("div");
+    row.className = "pwg-ext-edit-row";
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "pwg-ext-input";
+    if (initialValue) {
+      input.value = initialValue;
     }
+    if (placeholder) {
+      input.placeholder = placeholder;
+    }
+
+    const saveBtn = createButton({
+      className: "pwg-ext-btn pwg-ext-btn-primary",
+      text: saveLabel,
+      onClick: () => {
+        const nextText = normalizeText(input.value);
+        if (nextText) {
+          onSave(nextText);
+        }
+      }
+    });
+
+    const cancelBtn = createButton({
+      className: "pwg-ext-btn pwg-ext-btn-secondary",
+      text: "취소",
+      onClick: renderSiteList
+    });
+
+    row.appendChild(input);
+    row.appendChild(saveBtn);
+    row.appendChild(cancelBtn);
+    container.appendChild(row);
+    input.focus();
   }
 
-  function loadAllRecords() {
-    return new Promise((resolve) => {
-      chrome.storage.local.get([STORAGE_KEY], (result) => {
-        resolve((result && result[STORAGE_KEY]) || {});
-      });
+  function buildCardHeader(record) {
+    const header = document.createElement("div");
+    header.className = "pwg-ext-card-header";
+
+    const domainInfo = document.createElement("div");
+    domainInfo.className = "pwg-ext-domain-info";
+
+    const domainName = document.createElement("span");
+    domainName.className = "pwg-ext-domain-name";
+    domainName.textContent = record.domain;
+
+    const dateBadge = document.createElement("span");
+    dateBadge.className = "pwg-ext-date";
+    dateBadge.textContent = record.updatedAt || "-";
+
+    domainInfo.appendChild(domainName);
+    domainInfo.appendChild(dateBadge);
+
+    const deleteSiteBtn = createButton({
+      className: "pwg-ext-btn pwg-ext-btn-danger",
+      text: "삭제",
+      onClick: async () => {
+        const next = { ...allRecordsCache };
+        delete next[record.domain];
+        await saveAllRecords(next);
+        showStatus(`${record.domain} 기록을 삭제했습니다.`, false);
+        renderSiteList();
+      }
     });
+
+    header.appendChild(domainInfo);
+    header.appendChild(deleteSiteBtn);
+    return header;
   }
 
-  function saveAllRecords(records) {
-    return new Promise((resolve) => {
-      chrome.storage.local.set({ [STORAGE_KEY]: records }, () => {
-        allRecordsCache = records;
-        resolve();
+  function buildRuleList(record) {
+    const ruleList = document.createElement("ul");
+    ruleList.className = "pwg-ext-rule-list";
+
+    record.rules.forEach((rule, index) => {
+      const li = document.createElement("li");
+      li.className = "pwg-ext-rule-item";
+
+      const ruleSpan = document.createElement("span");
+      ruleSpan.className = "pwg-ext-rule-text";
+      ruleSpan.textContent = rule;
+
+      const btns = document.createElement("div");
+      btns.className = "pwg-ext-inline-btns";
+
+      const editBtn = createButton({
+        className: "pwg-ext-icon-btn",
+        ariaLabel: "규칙 수정",
+        text: "✎",
+        onClick: () => {
+          mountInlineEditRow(li, {
+            initialValue: rule,
+            saveLabel: "저장",
+            onSave: (nextText) =>
+              updateRecord(record.domain, (current) => ({
+                ...current,
+                rules: uniqueStringList(current.rules.map((r, i) => (i === index ? nextText : r))),
+                deletedRules: current.deletedRules.filter((r) => r !== nextText),
+                updatedAt: getTodayDateString()
+              }))
+          });
+        }
       });
+
+      const delBtn = createButton({
+        className: "pwg-ext-icon-btn pwg-ext-icon-btn-del",
+        ariaLabel: "규칙 삭제",
+        text: "×",
+        onClick: () =>
+          updateRecord(record.domain, (current) => ({
+            ...current,
+            rules: current.rules.filter((r) => r !== rule),
+            deletedRules: uniqueStringList([...current.deletedRules, rule])
+          }))
+      });
+
+      btns.appendChild(editBtn);
+      btns.appendChild(delBtn);
+      li.appendChild(ruleSpan);
+      li.appendChild(btns);
+      ruleList.appendChild(li);
     });
+
+    return ruleList;
+  }
+
+  function buildAddRuleRow(record) {
+    const addRow = document.createElement("div");
+    addRow.className = "pwg-ext-add-row";
+
+    const addToggleBtn = createButton({
+      className: "pwg-ext-link-btn",
+      text: "+ 규칙 추가",
+      onClick: () => {
+        mountInlineEditRow(addRow, {
+          placeholder: "새 규칙 입력",
+          saveLabel: "추가",
+          onSave: (nextText) =>
+            updateRecord(record.domain, (current) => ({
+              ...current,
+              rules: uniqueStringList([...current.rules, nextText]),
+              deletedRules: current.deletedRules.filter((r) => r !== nextText),
+              updatedAt: getTodayDateString()
+            }))
+        });
+      }
+    });
+
+    addRow.appendChild(addToggleBtn);
+    return addRow;
+  }
+
+  function buildAliasSection(record) {
+    const aliasSection = document.createElement("div");
+    aliasSection.className = "pwg-ext-alias-section";
+
+    const aliasLabel = document.createElement("div");
+    aliasLabel.className = "pwg-ext-alias-label";
+    aliasLabel.textContent = "연결된 별칭(Alias) 도메인";
+    aliasSection.appendChild(aliasLabel);
+
+    if (record.aliases.length > 0) {
+      const chips = document.createElement("div");
+      chips.className = "pwg-ext-alias-chips";
+
+      record.aliases.forEach((alias) => {
+        const chip = document.createElement("span");
+        chip.className = "pwg-ext-chip";
+
+        const chipText = document.createElement("span");
+        chipText.textContent = alias;
+
+        const removeChipBtn = createButton({
+          className: "pwg-ext-chip-remove",
+          ariaLabel: `${alias} 별칭 제거`,
+          text: "×",
+          onClick: () =>
+            updateRecord(record.domain, (current) => ({
+              ...current,
+              aliases: current.aliases.filter((a) => a !== alias)
+            }))
+        });
+
+        chip.appendChild(chipText);
+        chip.appendChild(removeChipBtn);
+        chips.appendChild(chip);
+      });
+
+      aliasSection.appendChild(chips);
+    }
+
+    const aliasForm = document.createElement("div");
+    aliasForm.className = "pwg-ext-alias-form";
+
+    const aliasInput = document.createElement("input");
+    aliasInput.type = "text";
+    aliasInput.className = "pwg-ext-input";
+    aliasInput.placeholder = "예: auth.example.com";
+
+    const aliasAddBtn = createButton({
+      className: "pwg-ext-btn pwg-ext-btn-secondary",
+      text: "별칭 추가",
+      onClick: async () => {
+        const normalizedAlias = extractRootDomain(aliasInput.value);
+        if (!normalizedAlias || normalizedAlias === record.domain) {
+          showStatus("유효한 별칭 도메인을 입력해 주세요.", true);
+          return;
+        }
+        clearStatus();
+        await updateRecord(record.domain, (current) => ({
+          ...current,
+          aliases: Array.from(new Set([...current.aliases, normalizedAlias]))
+        }));
+      }
+    });
+
+    aliasForm.appendChild(aliasInput);
+    aliasForm.appendChild(aliasAddBtn);
+    aliasSection.appendChild(aliasForm);
+    return aliasSection;
+  }
+
+  function buildSiteCard(record) {
+    const card = document.createElement("section");
+    card.className = "pwg-ext-card";
+    card.appendChild(buildCardHeader(record));
+    card.appendChild(buildRuleList(record));
+    card.appendChild(buildAddRuleRow(record));
+    card.appendChild(buildAliasSection(record));
+    return card;
   }
 
   function renderSiteList() {
@@ -158,7 +287,7 @@
     const query = normalizeText(searchInput.value).toLowerCase();
 
     const records = Object.entries(allRecordsCache)
-      .map(([domain, rec]) => sanitizeRecord(domain, rec))
+      .map(([domain, rec]) => normalizeRecord(domain, rec))
       .filter((rec) => rec && (rec.rules.length > 0 || rec.aliases.length > 0));
 
     const filtered = records
@@ -180,7 +309,7 @@
 
     if (filtered.length === 0) {
       const empty = document.createElement("div");
-      empty.className = "pwrh-ext-empty";
+      empty.className = "pwg-ext-empty";
       empty.textContent = query
         ? "검색 결과와 일치하는 저장된 규칙이 없습니다."
         : "아직 저장된 비밀번호 규칙이 없습니다.";
@@ -191,261 +320,6 @@
     filtered.forEach((record) => {
       siteListEl.appendChild(buildSiteCard(record));
     });
-  }
-
-  function buildSiteCard(record) {
-    const card = document.createElement("section");
-    card.className = "pwrh-ext-card";
-
-    const header = document.createElement("div");
-    header.className = "pwrh-ext-card-header";
-
-    const domainInfo = document.createElement("div");
-    domainInfo.className = "pwrh-ext-domain-info";
-
-    const domainName = document.createElement("span");
-    domainName.className = "pwrh-ext-domain-name";
-    domainName.textContent = record.domain;
-
-    const dateBadge = document.createElement("span");
-    dateBadge.className = "pwrh-ext-date";
-    dateBadge.textContent = record.updatedAt || "-";
-
-    domainInfo.appendChild(domainName);
-    domainInfo.appendChild(dateBadge);
-
-    const deleteSiteBtn = document.createElement("button");
-    deleteSiteBtn.type = "button";
-    deleteSiteBtn.className = "pwrh-ext-btn pwrh-ext-btn-danger";
-    deleteSiteBtn.textContent = "삭제";
-    deleteSiteBtn.addEventListener("click", async () => {
-      const next = { ...allRecordsCache };
-      delete next[record.domain];
-      await saveAllRecords(next);
-      showStatus(`${record.domain} 기록을 삭제했습니다.`, false);
-      renderSiteList();
-    });
-
-    header.appendChild(domainInfo);
-    header.appendChild(deleteSiteBtn);
-    card.appendChild(header);
-
-    const ruleList = document.createElement("ul");
-    ruleList.className = "pwrh-ext-rule-list";
-
-    record.rules.forEach((rule, index) => {
-      const li = document.createElement("li");
-      li.className = "pwrh-ext-rule-item";
-
-      const ruleSpan = document.createElement("span");
-      ruleSpan.className = "pwrh-ext-rule-text";
-      ruleSpan.textContent = rule;
-
-      const btns = document.createElement("div");
-      btns.className = "pwrh-ext-inline-btns";
-
-      const editBtn = document.createElement("button");
-      editBtn.type = "button";
-      editBtn.className = "pwrh-ext-icon-btn";
-      editBtn.setAttribute("aria-label", "규칙 수정");
-      editBtn.textContent = "✎";
-
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "pwrh-ext-icon-btn pwrh-ext-icon-btn-del";
-      delBtn.setAttribute("aria-label", "규칙 삭제");
-      delBtn.textContent = "×";
-
-      editBtn.addEventListener("click", () => {
-        clearElement(li);
-        const editRow = document.createElement("div");
-        editRow.className = "pwrh-ext-edit-row";
-
-        const input = document.createElement("input");
-        input.type = "text";
-        input.className = "pwrh-ext-input";
-        input.value = rule;
-
-        const saveBtn = document.createElement("button");
-        saveBtn.type = "button";
-        saveBtn.className = "pwrh-ext-btn pwrh-ext-btn-primary";
-        saveBtn.textContent = "저장";
-
-        const cancelBtn = document.createElement("button");
-        cancelBtn.type = "button";
-        cancelBtn.className = "pwrh-ext-btn pwrh-ext-btn-secondary";
-        cancelBtn.textContent = "취소";
-
-        saveBtn.addEventListener("click", async () => {
-          const nextText = normalizeText(input.value);
-          if (!nextText) {
-            return;
-          }
-          const nextRules = record.rules.map((r, i) => (i === index ? nextText : r));
-          const updated = {
-            ...record,
-            rules: Array.from(new Set(nextRules)),
-            deletedRules: record.deletedRules.filter((r) => r !== nextText),
-            updatedAt: getTodayDateString()
-          };
-          await saveAllRecords({ ...allRecordsCache, [record.domain]: updated });
-          renderSiteList();
-        });
-
-        cancelBtn.addEventListener("click", renderSiteList);
-
-        editRow.appendChild(input);
-        editRow.appendChild(saveBtn);
-        editRow.appendChild(cancelBtn);
-        li.appendChild(editRow);
-        input.focus();
-      });
-
-      delBtn.addEventListener("click", async () => {
-        const nextRules = record.rules.filter((r) => r !== rule);
-        const updated = {
-          ...record,
-          rules: nextRules,
-          deletedRules: Array.from(new Set([...record.deletedRules, rule]))
-        };
-        await saveAllRecords({ ...allRecordsCache, [record.domain]: updated });
-        renderSiteList();
-      });
-
-      btns.appendChild(editBtn);
-      btns.appendChild(delBtn);
-      li.appendChild(ruleSpan);
-      li.appendChild(btns);
-      ruleList.appendChild(li);
-    });
-
-    card.appendChild(ruleList);
-
-    const addRow = document.createElement("div");
-    addRow.className = "pwrh-ext-add-row";
-
-    const addToggleBtn = document.createElement("button");
-    addToggleBtn.type = "button";
-    addToggleBtn.className = "pwrh-ext-link-btn";
-    addToggleBtn.textContent = "+ 규칙 추가";
-
-    addToggleBtn.addEventListener("click", () => {
-      clearElement(addRow);
-      const input = document.createElement("input");
-      input.type = "text";
-      input.className = "pwrh-ext-input";
-      input.placeholder = "새 규칙 입력";
-
-      const saveBtn = document.createElement("button");
-      saveBtn.type = "button";
-      saveBtn.className = "pwrh-ext-btn pwrh-ext-btn-primary";
-      saveBtn.textContent = "추가";
-
-      const cancelBtn = document.createElement("button");
-      cancelBtn.type = "button";
-      cancelBtn.className = "pwrh-ext-btn pwrh-ext-btn-secondary";
-      cancelBtn.textContent = "취소";
-
-      saveBtn.addEventListener("click", async () => {
-        const nextText = normalizeText(input.value);
-        if (!nextText) {
-          return;
-        }
-        const updated = {
-          ...record,
-          rules: Array.from(new Set([...record.rules, nextText])),
-          deletedRules: record.deletedRules.filter((r) => r !== nextText),
-          updatedAt: getTodayDateString()
-        };
-        await saveAllRecords({ ...allRecordsCache, [record.domain]: updated });
-        renderSiteList();
-      });
-
-      cancelBtn.addEventListener("click", renderSiteList);
-
-      addRow.appendChild(input);
-      addRow.appendChild(saveBtn);
-      addRow.appendChild(cancelBtn);
-      input.focus();
-    });
-
-    addRow.appendChild(addToggleBtn);
-    card.appendChild(addRow);
-
-    const aliasSection = document.createElement("div");
-    aliasSection.className = "pwrh-ext-alias-section";
-
-    const aliasLabel = document.createElement("div");
-    aliasLabel.className = "pwrh-ext-alias-label";
-    aliasLabel.textContent = "연결된 별칭(Alias) 도메인";
-    aliasSection.appendChild(aliasLabel);
-
-    if (record.aliases.length > 0) {
-      const chips = document.createElement("div");
-      chips.className = "pwrh-ext-alias-chips";
-
-      record.aliases.forEach((alias) => {
-        const chip = document.createElement("span");
-        chip.className = "pwrh-ext-chip";
-
-        const chipText = document.createElement("span");
-        chipText.textContent = alias;
-
-        const removeChipBtn = document.createElement("button");
-        removeChipBtn.type = "button";
-        removeChipBtn.className = "pwrh-ext-chip-remove";
-        removeChipBtn.setAttribute("aria-label", `${alias} 별칭 제거`);
-        removeChipBtn.textContent = "×";
-        removeChipBtn.addEventListener("click", async () => {
-          const updated = {
-            ...record,
-            aliases: record.aliases.filter((a) => a !== alias)
-          };
-          await saveAllRecords({ ...allRecordsCache, [record.domain]: updated });
-          renderSiteList();
-        });
-
-        chip.appendChild(chipText);
-        chip.appendChild(removeChipBtn);
-        chips.appendChild(chip);
-      });
-
-      aliasSection.appendChild(chips);
-    }
-
-    const aliasForm = document.createElement("div");
-    aliasForm.className = "pwrh-ext-alias-form";
-
-    const aliasInput = document.createElement("input");
-    aliasInput.type = "text";
-    aliasInput.className = "pwrh-ext-input";
-    aliasInput.placeholder = "예: auth.example.com";
-
-    const aliasAddBtn = document.createElement("button");
-    aliasAddBtn.type = "button";
-    aliasAddBtn.className = "pwrh-ext-btn pwrh-ext-btn-secondary";
-    aliasAddBtn.textContent = "별칭 추가";
-    aliasAddBtn.addEventListener("click", async () => {
-      const normalizedAlias = extractRootDomain(aliasInput.value);
-      if (!normalizedAlias || normalizedAlias === record.domain) {
-        showStatus("유효한 별칭 도메인을 입력해 주세요.", true);
-        return;
-      }
-      const updated = {
-        ...record,
-        aliases: Array.from(new Set([...record.aliases, normalizedAlias]))
-      };
-      await saveAllRecords({ ...allRecordsCache, [record.domain]: updated });
-      clearStatus();
-      renderSiteList();
-    });
-
-    aliasForm.appendChild(aliasInput);
-    aliasForm.appendChild(aliasAddBtn);
-    aliasSection.appendChild(aliasForm);
-
-    card.appendChild(aliasSection);
-    return card;
   }
 
   exportBtn.addEventListener("click", async () => {
@@ -459,7 +333,7 @@
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `pwrh-backup-${getTodayDateString()}.json`;
+    link.download = `pwg-backup-${getTodayDateString()}.json`;
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -484,7 +358,7 @@
         const parsed = JSON.parse(String(reader.result || ""));
         const rawRecords = parsed && typeof parsed.records === "object" ? parsed.records : parsed;
         if (!rawRecords || typeof rawRecords !== "object" || Array.isArray(rawRecords)) {
-          showStatus("올바른 PWRH 백업 JSON 형식이 아닙니다.", true);
+          showStatus("올바른 PWG 백업 JSON 형식이 아닙니다.", true);
           return;
         }
 
@@ -494,8 +368,8 @@
 
         Object.entries(rawRecords).forEach(([domainKey, rawRecord]) => {
           const cleanDomain = extractRootDomain(domainKey);
-          const sanitized = sanitizeRecord(cleanDomain, rawRecord);
-          if (sanitized && (sanitized.rules.length > 0 || sanitized.aliases.length > 0)) {
+          const sanitized = normalizeRecord(cleanDomain, rawRecord);
+          if (cleanDomain && (sanitized.rules.length > 0 || sanitized.aliases.length > 0)) {
             merged[cleanDomain] = sanitized;
             importedCount += 1;
           }

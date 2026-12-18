@@ -1,13 +1,24 @@
 (function () {
   "use strict";
 
-  if (window.__PWRH_INITIALIZED__) {
+  if (window.__PWG_INITIALIZED__) {
     return;
   }
-  window.__PWRH_INITIALIZED__ = true;
+  window.__PWG_INITIALIZED__ = true;
 
-  const STORAGE_KEY = "pwrh_records";
-  const POPUP_ID = "pwrh-floating-popup";
+  const {
+    getTodayDateString,
+    normalizeText,
+    extractRootDomain,
+    uniqueStringList,
+    normalizeRecord,
+    loadAllRecords,
+    saveAllRecords,
+    clearElement,
+    createButton
+  } = window.PWGShared;
+
+  const POPUP_ID = "pwg-floating-popup";
   const VIEWPORT_MARGIN = 8;
 
   const RULE_KEYWORDS = [
@@ -50,114 +61,9 @@
     "new password"
   ];
 
-  const SECOND_LEVEL_TLDS = new Set([
-    "co.kr",
-    "go.kr",
-    "ac.kr",
-    "or.kr",
-    "ne.kr",
-    "re.kr",
-    "pe.kr",
-    "mil.kr",
-    "co.uk",
-    "org.uk",
-    "ac.uk",
-    "gov.uk",
-    "co.jp",
-    "ne.jp",
-    "or.jp",
-    "ac.jp",
-    "com.au",
-    "net.au",
-    "org.au",
-    "com.cn",
-    "net.cn",
-    "org.cn",
-    "com.tw",
-    "com.br"
-  ]);
-
   const notifiedPendingDomainsInMemory = new Set();
   let popupEl = null;
   let hasUserDragged = false;
-
-  function getTodayDateString() {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, "0");
-    const day = String(now.getDate()).padStart(2, "0");
-    return `${year}-${month}-${day}`;
-  }
-
-  function extractRootDomain(hostname) {
-    if (!hostname) {
-      return "";
-    }
-    const clean = hostname.toLowerCase().trim().replace(/\.$/, "");
-    if (clean === "localhost" || /^\d{1,3}(\.\d{1,3}){3}$/.test(clean) || clean.includes(":")) {
-      return clean;
-    }
-
-    const parts = clean.split(".").filter(Boolean);
-    if (parts.length <= 2) {
-      return clean;
-    }
-
-    const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
-    if (SECOND_LEVEL_TLDS.has(lastTwo) && parts.length >= 3) {
-      return parts.slice(-3).join(".");
-    }
-    return parts.slice(-2).join(".");
-  }
-
-  function createEmptyRecord(domain) {
-    return {
-      domain,
-      rules: [],
-      pendingRules: [],
-      deletedRules: [],
-      updatedAt: "",
-      popupPosition: null,
-      aliases: []
-    };
-  }
-
-  function normalizeRecord(domain, raw) {
-    const base = createEmptyRecord(domain);
-    if (!raw || typeof raw !== "object") {
-      return base;
-    }
-    return {
-      domain,
-      rules: Array.isArray(raw.rules) ? Array.from(new Set(raw.rules)) : [],
-      pendingRules: Array.isArray(raw.pendingRules) ? Array.from(new Set(raw.pendingRules)) : [],
-      deletedRules: Array.isArray(raw.deletedRules) ? Array.from(new Set(raw.deletedRules)) : [],
-      updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : "",
-      popupPosition:
-        raw.popupPosition &&
-        typeof raw.popupPosition.left === "number" &&
-        typeof raw.popupPosition.top === "number"
-          ? { left: raw.popupPosition.left, top: raw.popupPosition.top }
-          : null,
-      aliases: Array.isArray(raw.aliases) ? raw.aliases : []
-    };
-  }
-
-  function loadAllRecords() {
-    return new Promise((resolve) => {
-      if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) {
-        resolve({});
-        return;
-      }
-      chrome.storage.local.get([STORAGE_KEY], (result) => {
-        if (chrome.runtime && chrome.runtime.lastError) {
-          resolve({});
-          return;
-        }
-        resolve((result && result[STORAGE_KEY]) || {});
-      });
-    });
-  }
 
   function resolveCanonicalDomain(allRecords, domain) {
     if (allRecords && allRecords[domain]) {
@@ -173,49 +79,35 @@
     return domain;
   }
 
-  function writeDomainRecord(domain, nextRecord) {
-    return new Promise((resolve) => {
-      if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) {
-        resolve(nextRecord);
-        return;
-      }
-      loadAllRecords().then((records) => {
-        records[domain] = nextRecord;
-        chrome.storage.local.set({ [STORAGE_KEY]: records }, () => {
-          resolve(nextRecord);
-        });
-      });
-    });
+  async function updateDomainRecord(domain, updater) {
+    const records = await loadAllRecords();
+    const current = normalizeRecord(domain, records[domain]);
+    const nextRecord = typeof updater === "function" ? updater(current) : updater;
+    records[domain] = nextRecord;
+    await saveAllRecords(records);
+    return nextRecord;
   }
 
   function saveDomainRules(domain, rules) {
-    return loadAllRecords().then((records) => {
-      const existing = normalizeRecord(domain, records[domain]);
-      const nextRecord = {
-        ...existing,
-        rules: Array.from(new Set(rules)),
-        pendingRules: [],
-        updatedAt: getTodayDateString()
-      };
-      return writeDomainRecord(domain, nextRecord);
-    });
+    return updateDomainRecord(domain, (existing) => ({
+      ...existing,
+      rules: uniqueStringList(rules),
+      pendingRules: [],
+      updatedAt: getTodayDateString()
+    }));
   }
 
   function savePopupPosition(domain, position) {
     if (!domain || !position) {
       return Promise.resolve(null);
     }
-    return loadAllRecords().then((records) => {
-      const existing = normalizeRecord(domain, records[domain]);
-      const nextRecord = {
-        ...existing,
-        popupPosition: {
-          left: Math.round(position.left),
-          top: Math.round(position.top)
-        }
-      };
-      return writeDomainRecord(domain, nextRecord);
-    });
+    return updateDomainRecord(domain, (existing) => ({
+      ...existing,
+      popupPosition: {
+        left: Math.round(position.left),
+        top: Math.round(position.top)
+      }
+    }));
   }
 
   function areRuleSetsEqual(listA, listB) {
@@ -250,10 +142,6 @@
     } catch (_) {
       // Ignore sessionStorage restrictions on third-party or sandboxed frames.
     }
-  }
-
-  function normalizeText(text) {
-    return text.replace(/\s+/g, " ").trim();
   }
 
   function containsRuleKeyword(sentence) {
@@ -320,6 +208,64 @@
     return Array.from(elements).filter((el) => !el.closest(`#${POPUP_ID}`));
   }
 
+  function stripTrailingPunctuation(text) {
+    return normalizeText(text).replace(/[.!?]+$/g, "").trim();
+  }
+
+  function isRuleSubsumedBy(shorter, longer) {
+    const cleanShort = stripTrailingPunctuation(shorter);
+    const cleanLong = stripTrailingPunctuation(longer);
+    if (!cleanShort || !cleanLong || cleanShort.length > cleanLong.length) {
+      return false;
+    }
+    if (cleanShort === cleanLong) {
+      return true;
+    }
+
+    const matchIndex = cleanLong.indexOf(cleanShort);
+    if (matchIndex !== -1) {
+      const startsWithDigit = /^\d/.test(cleanShort);
+      const prevChar = matchIndex > 0 ? cleanLong[matchIndex - 1] : "";
+      if (!startsWithDigit || !/\d/.test(prevChar)) {
+        return true;
+      }
+    }
+
+    const minMatch = cleanShort.match(/^(\d+)자 이상$/);
+    const maxMatch = cleanShort.match(/^(\d+)자 이하$/);
+    if (minMatch || maxMatch) {
+      const rangeRegex = /(\d+)\s*[~\-～]\s*(\d+)\s*자/g;
+      let rangeMatch = rangeRegex.exec(cleanLong);
+      while (rangeMatch) {
+        if (minMatch && rangeMatch[1] === minMatch[1]) {
+          return true;
+        }
+        if (maxMatch && rangeMatch[2] === maxMatch[1]) {
+          return true;
+        }
+        rangeMatch = rangeRegex.exec(cleanLong);
+      }
+    }
+
+    return false;
+  }
+
+  function consolidateRules(rules) {
+    return rules.filter((candidate, index) => {
+      return !rules.some((other, otherIndex) => {
+        if (index === otherIndex) {
+          return false;
+        }
+        const cleanCandidate = stripTrailingPunctuation(candidate);
+        const cleanOther = stripTrailingPunctuation(other);
+        if (cleanCandidate === cleanOther) {
+          return otherIndex < index;
+        }
+        return isRuleSubsumedBy(candidate, other);
+      });
+    });
+  }
+
   function extractPasswordRules(input) {
     const rules = [];
     const seen = new Set();
@@ -367,7 +313,7 @@
       sentences.forEach(addRule);
     });
 
-    return rules;
+    return consolidateRules(rules);
   }
 
   function isPasswordChangeOrSignupContext(input) {
@@ -480,7 +426,7 @@
         return;
       }
       isDragging = false;
-      headerEl.classList.remove("pwrh-dragging");
+      headerEl.classList.remove("pwg-dragging");
       document.removeEventListener("mousemove", onMouseMove);
       document.removeEventListener("mouseup", onMouseUp);
 
@@ -489,7 +435,7 @@
     }
 
     headerEl.addEventListener("mousedown", (event) => {
-      if (event.button !== 0 || event.target.closest(".pwrh-close-btn")) {
+      if (event.button !== 0 || event.target.closest(".pwg-close-btn")) {
         return;
       }
       event.preventDefault();
@@ -498,7 +444,7 @@
       const rect = containerEl.getBoundingClientRect();
       offsetX = event.clientX - rect.left;
       offsetY = event.clientY - rect.top;
-      headerEl.classList.add("pwrh-dragging");
+      headerEl.classList.add("pwg-dragging");
       document.addEventListener("mousemove", onMouseMove);
       document.addEventListener("mouseup", onMouseUp);
     });
@@ -517,39 +463,39 @@
 
     const container = document.createElement("div");
     container.id = POPUP_ID;
-    container.className = "pwrh-popup";
+    container.className = "pwg-popup";
     container.setAttribute("role", "dialog");
     container.setAttribute("aria-label", "비밀번호 생성 규칙 도우미");
 
     const header = document.createElement("div");
-    header.className = "pwrh-header";
+    header.className = "pwg-header";
 
     const titleWrap = document.createElement("div");
-    titleWrap.className = "pwrh-title-wrap";
+    titleWrap.className = "pwg-title-wrap";
 
     const title = document.createElement("span");
-    title.className = "pwrh-title";
-    title.textContent = "PWRH";
+    title.className = "pwg-title";
+    title.textContent = "PWG";
 
     const domainBadge = document.createElement("span");
-    domainBadge.className = "pwrh-domain";
+    domainBadge.className = "pwg-domain";
     domainBadge.textContent = domain;
 
     titleWrap.appendChild(title);
     titleWrap.appendChild(domainBadge);
 
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "pwrh-close-btn";
-    closeBtn.setAttribute("aria-label", "닫기");
-    closeBtn.textContent = "×";
-    closeBtn.addEventListener("click", removePopup);
+    const closeBtn = createButton({
+      className: "pwg-close-btn",
+      ariaLabel: "닫기",
+      text: "×",
+      onClick: removePopup
+    });
 
     header.appendChild(titleWrap);
     header.appendChild(closeBtn);
 
     const body = document.createElement("div");
-    body.className = "pwrh-body";
+    body.className = "pwg-body";
 
     container.appendChild(header);
     container.appendChild(body);
@@ -560,10 +506,178 @@
     return { container, body };
   }
 
-  function clearElement(el) {
-    while (el.firstChild) {
-      el.removeChild(el.firstChild);
+  function mountInlineRuleEditor(container, { initialValue, placeholder, saveLabel, onSave, onCancel }) {
+    clearElement(container);
+
+    const inputEl = document.createElement("input");
+    inputEl.type = "text";
+    inputEl.className = "pwg-rule-edit-input";
+    if (initialValue) {
+      inputEl.value = initialValue;
     }
+    if (placeholder) {
+      inputEl.placeholder = placeholder;
+    }
+
+    const saveBtn = createButton({
+      className: "pwg-inline-save-btn",
+      text: saveLabel,
+      onClick: () => {
+        const nextText = normalizeText(inputEl.value);
+        if (nextText) {
+          onSave(nextText);
+        }
+      }
+    });
+
+    const cancelBtn = createButton({
+      className: "pwg-inline-cancel-btn",
+      text: "취소",
+      onClick: onCancel
+    });
+
+    container.appendChild(inputEl);
+    container.appendChild(saveBtn);
+    container.appendChild(cancelBtn);
+    inputEl.focus();
+  }
+
+  function createRuleListItem(rule, index, record, body, input, showPendingNotice) {
+    const item = document.createElement("li");
+    item.className = "pwg-rule-item";
+
+    const ruleSpan = document.createElement("span");
+    ruleSpan.className = "pwg-rule-text";
+    ruleSpan.textContent = rule;
+
+    const btnGroup = document.createElement("div");
+    btnGroup.className = "pwg-rule-btns";
+
+    const editBtn = createButton({
+      className: "pwg-rule-edit-btn",
+      ariaLabel: "규칙 수정",
+      text: "✎",
+      onClick: () => {
+        item.className = "pwg-rule-item pwg-rule-editing";
+        mountInlineRuleEditor(item, {
+          initialValue: rule,
+          saveLabel: "저장",
+          onSave: async (nextText) => {
+            const updated = await updateDomainRecord(record.domain, (current) => ({
+              ...current,
+              rules: uniqueStringList(current.rules.map((r, i) => (i === index ? nextText : r))),
+              deletedRules: current.deletedRules.filter((r) => r !== nextText),
+              updatedAt: getTodayDateString()
+            }));
+            renderSavedRulesView(body, updated, input, { showPendingNotice });
+          },
+          onCancel: () => renderSavedRulesView(body, record, input, { showPendingNotice })
+        });
+      }
+    });
+
+    const deleteBtn = createButton({
+      className: "pwg-rule-delete-btn",
+      ariaLabel: "규칙 삭제",
+      text: "×",
+      onClick: async () => {
+        const updated = await updateDomainRecord(record.domain, (current) => ({
+          ...current,
+          rules: current.rules.filter((r) => r !== rule),
+          deletedRules: uniqueStringList([...current.deletedRules, rule])
+        }));
+        if (updated.rules.length === 0) {
+          renderManualInputView(body, record.domain, input);
+          applyPopupPosition(input, updated.popupPosition);
+        } else {
+          renderSavedRulesView(body, updated, input, { showPendingNotice });
+        }
+      }
+    });
+
+    btnGroup.appendChild(editBtn);
+    btnGroup.appendChild(deleteBtn);
+    item.appendChild(ruleSpan);
+    item.appendChild(btnGroup);
+    return item;
+  }
+
+  function createAddRuleRow(record, body, input, showPendingNotice) {
+    const addRow = document.createElement("div");
+    addRow.className = "pwg-add-rule-row";
+
+    const addBtn = createButton({
+      className: "pwg-add-rule-btn",
+      text: "+ 규칙 추가",
+      onClick: () => {
+        mountInlineRuleEditor(addRow, {
+          placeholder: "새 규칙 입력",
+          saveLabel: "추가",
+          onSave: async (newRule) => {
+            const updated = await updateDomainRecord(record.domain, (current) => ({
+              ...current,
+              rules: uniqueStringList([...current.rules, newRule]),
+              deletedRules: current.deletedRules.filter((r) => r !== newRule),
+              updatedAt: getTodayDateString()
+            }));
+            renderSavedRulesView(body, updated, input, { showPendingNotice });
+          },
+          onCancel: () => renderSavedRulesView(body, record, input, { showPendingNotice })
+        });
+      }
+    });
+
+    addRow.appendChild(addBtn);
+    return addRow;
+  }
+
+  function createPendingRulesBox(record, body, input) {
+    const pendingBox = document.createElement("div");
+    pendingBox.className = "pwg-pending-box";
+
+    const pendingHeader = document.createElement("div");
+    pendingHeader.className = "pwg-pending-title";
+    pendingHeader.textContent = "변경 감지 안내 (기존 비밀번호 기준 유지 중)";
+    pendingBox.appendChild(pendingHeader);
+
+    const pendingList = document.createElement("ul");
+    pendingList.className = "pwg-pending-list";
+
+    record.pendingRules.forEach((pendingRule) => {
+      const li = document.createElement("li");
+      li.className = "pwg-pending-item";
+      li.textContent = pendingRule;
+      pendingList.appendChild(li);
+    });
+    pendingBox.appendChild(pendingList);
+
+    const replaceActions = document.createElement("div");
+    replaceActions.className = "pwg-pending-actions";
+
+    const replaceBtn = createButton({
+      className: "pwg-replace-btn",
+      text: "새 규칙으로 교체",
+      onClick: async () => {
+        const promotedRecord = await updateDomainRecord(record.domain, (current) => {
+          const promotedRules =
+            current.pendingRules.length > 0 ? current.pendingRules : record.pendingRules;
+          const promotedSet = new Set(promotedRules);
+          return {
+            ...current,
+            rules: uniqueStringList(promotedRules),
+            pendingRules: [],
+            deletedRules: current.deletedRules.filter((r) => !promotedSet.has(r)),
+            updatedAt: getTodayDateString()
+          };
+        });
+        renderSavedRulesView(body, promotedRecord, input, { showPendingNotice: false });
+        applyPopupPosition(input, promotedRecord.popupPosition);
+      }
+    });
+
+    replaceActions.appendChild(replaceBtn);
+    pendingBox.appendChild(replaceActions);
+    return pendingBox;
   }
 
   function renderSavedRulesView(body, record, input, options) {
@@ -571,215 +685,22 @@
     clearElement(body);
 
     const meta = document.createElement("div");
-    meta.className = "pwrh-meta";
+    meta.className = "pwg-meta";
     meta.textContent = `마지막 기록 날짜: ${record.updatedAt}`;
     body.appendChild(meta);
 
     if (record.rules.length > 0) {
       const list = document.createElement("ul");
-      list.className = "pwrh-rule-list";
-
+      list.className = "pwg-rule-list";
       record.rules.forEach((rule, index) => {
-        const item = document.createElement("li");
-        item.className = "pwrh-rule-item";
-
-        const ruleSpan = document.createElement("span");
-        ruleSpan.className = "pwrh-rule-text";
-        ruleSpan.textContent = rule;
-
-        const btnGroup = document.createElement("div");
-        btnGroup.className = "pwrh-rule-btns";
-
-        const editBtn = document.createElement("button");
-        editBtn.type = "button";
-        editBtn.className = "pwrh-rule-edit-btn";
-        editBtn.setAttribute("aria-label", "규칙 수정");
-        editBtn.textContent = "✎";
-
-        const deleteBtn = document.createElement("button");
-        deleteBtn.type = "button";
-        deleteBtn.className = "pwrh-rule-delete-btn";
-        deleteBtn.setAttribute("aria-label", "규칙 삭제");
-        deleteBtn.textContent = "×";
-
-        editBtn.addEventListener("click", () => {
-          clearElement(item);
-          item.className = "pwrh-rule-item pwrh-rule-editing";
-
-          const editInput = document.createElement("input");
-          editInput.type = "text";
-          editInput.className = "pwrh-rule-edit-input";
-          editInput.value = rule;
-
-          const saveEditBtn = document.createElement("button");
-          saveEditBtn.type = "button";
-          saveEditBtn.className = "pwrh-inline-save-btn";
-          saveEditBtn.textContent = "저장";
-
-          const cancelEditBtn = document.createElement("button");
-          cancelEditBtn.type = "button";
-          cancelEditBtn.className = "pwrh-inline-cancel-btn";
-          cancelEditBtn.textContent = "취소";
-
-          saveEditBtn.addEventListener("click", async () => {
-            const nextText = normalizeText(editInput.value);
-            if (!nextText) {
-              return;
-            }
-            const allRecords = await loadAllRecords();
-            const current = normalizeRecord(record.domain, allRecords[record.domain]);
-            const nextRules = current.rules.map((r, i) => (i === index ? nextText : r));
-            const nextDeleted = current.deletedRules.filter((r) => r !== nextText);
-            const updated = await writeDomainRecord(record.domain, {
-              ...current,
-              rules: Array.from(new Set(nextRules)),
-              deletedRules: nextDeleted,
-              updatedAt: getTodayDateString()
-            });
-            renderSavedRulesView(body, updated, input, { showPendingNotice });
-          });
-
-          cancelEditBtn.addEventListener("click", () => {
-            renderSavedRulesView(body, record, input, { showPendingNotice });
-          });
-
-          item.appendChild(editInput);
-          item.appendChild(saveEditBtn);
-          item.appendChild(cancelEditBtn);
-          editInput.focus();
-        });
-
-        deleteBtn.addEventListener("click", async () => {
-          const allRecords = await loadAllRecords();
-          const current = normalizeRecord(record.domain, allRecords[record.domain]);
-          const nextRules = current.rules.filter((r) => r !== rule);
-          const nextDeleted = Array.from(new Set([...current.deletedRules, rule]));
-          const updated = await writeDomainRecord(record.domain, {
-            ...current,
-            rules: nextRules,
-            deletedRules: nextDeleted
-          });
-          if (updated.rules.length === 0) {
-            renderManualInputView(body, record.domain, input);
-            applyPopupPosition(input, updated.popupPosition);
-          } else {
-            renderSavedRulesView(body, updated, input, { showPendingNotice });
-          }
-        });
-
-        btnGroup.appendChild(editBtn);
-        btnGroup.appendChild(deleteBtn);
-        item.appendChild(ruleSpan);
-        item.appendChild(btnGroup);
-        list.appendChild(item);
+        list.appendChild(createRuleListItem(rule, index, record, body, input, showPendingNotice));
       });
-
       body.appendChild(list);
-
-      const addRow = document.createElement("div");
-      addRow.className = "pwrh-add-rule-row";
-
-      const addBtn = document.createElement("button");
-      addBtn.type = "button";
-      addBtn.className = "pwrh-add-rule-btn";
-      addBtn.textContent = "+ 규칙 추가";
-
-      addBtn.addEventListener("click", () => {
-        clearElement(addRow);
-        const addInput = document.createElement("input");
-        addInput.type = "text";
-        addInput.className = "pwrh-rule-edit-input";
-        addInput.placeholder = "새 규칙 입력";
-
-        const confirmBtn = document.createElement("button");
-        confirmBtn.type = "button";
-        confirmBtn.className = "pwrh-inline-save-btn";
-        confirmBtn.textContent = "추가";
-
-        const cancelBtn = document.createElement("button");
-        cancelBtn.type = "button";
-        cancelBtn.className = "pwrh-inline-cancel-btn";
-        cancelBtn.textContent = "취소";
-
-        confirmBtn.addEventListener("click", async () => {
-          const newRule = normalizeText(addInput.value);
-          if (!newRule) {
-            return;
-          }
-          const allRecords = await loadAllRecords();
-          const current = normalizeRecord(record.domain, allRecords[record.domain]);
-          const nextDeleted = current.deletedRules.filter((r) => r !== newRule);
-          const updated = await writeDomainRecord(record.domain, {
-            ...current,
-            rules: Array.from(new Set([...current.rules, newRule])),
-            deletedRules: nextDeleted,
-            updatedAt: getTodayDateString()
-          });
-          renderSavedRulesView(body, updated, input, { showPendingNotice });
-        });
-
-        cancelBtn.addEventListener("click", () => {
-          renderSavedRulesView(body, record, input, { showPendingNotice });
-        });
-
-        addRow.appendChild(addInput);
-        addRow.appendChild(confirmBtn);
-        addRow.appendChild(cancelBtn);
-        addInput.focus();
-      });
-
-      addRow.appendChild(addBtn);
-      body.appendChild(addRow);
+      body.appendChild(createAddRuleRow(record, body, input, showPendingNotice));
     }
 
     if (showPendingNotice && record.pendingRules.length > 0) {
-      const pendingBox = document.createElement("div");
-      pendingBox.className = "pwrh-pending-box";
-
-      const pendingHeader = document.createElement("div");
-      pendingHeader.className = "pwrh-pending-title";
-      pendingHeader.textContent = "변경 감지된 안내 (기존 비밀번호 기준 유지 중)";
-      pendingBox.appendChild(pendingHeader);
-
-      const pendingList = document.createElement("ul");
-      pendingList.className = "pwrh-pending-list";
-
-      record.pendingRules.forEach((pendingRule) => {
-        const li = document.createElement("li");
-        li.className = "pwrh-pending-item";
-        li.textContent = pendingRule;
-        pendingList.appendChild(li);
-      });
-      pendingBox.appendChild(pendingList);
-
-      const replaceActions = document.createElement("div");
-      replaceActions.className = "pwrh-pending-actions";
-
-      const replaceBtn = document.createElement("button");
-      replaceBtn.type = "button";
-      replaceBtn.className = "pwrh-replace-btn";
-      replaceBtn.textContent = "새 규칙으로 교체";
-      replaceBtn.addEventListener("click", async () => {
-        const allRecords = await loadAllRecords();
-        const current = normalizeRecord(record.domain, allRecords[record.domain]);
-        const promotedRules =
-          current.pendingRules.length > 0 ? current.pendingRules : record.pendingRules;
-        const promotedSet = new Set(promotedRules);
-        const nextDeleted = current.deletedRules.filter((r) => !promotedSet.has(r));
-        const promotedRecord = await writeDomainRecord(record.domain, {
-          ...current,
-          rules: Array.from(promotedSet),
-          pendingRules: [],
-          deletedRules: nextDeleted,
-          updatedAt: getTodayDateString()
-        });
-        renderSavedRulesView(body, promotedRecord, input, { showPendingNotice: false });
-        applyPopupPosition(input, promotedRecord.popupPosition);
-      });
-
-      replaceActions.appendChild(replaceBtn);
-      pendingBox.appendChild(replaceActions);
-      body.appendChild(pendingBox);
+      body.appendChild(createPendingRulesBox(record, body, input));
     }
   }
 
@@ -787,26 +708,26 @@
     clearElement(body);
 
     const notice = document.createElement("p");
-    notice.className = "pwrh-notice";
+    notice.className = "pwg-notice";
     notice.textContent = "자동 조회에 실패했습니다. 비밀번호 생성 규칙을 직접 입력하시겠습니까?";
     body.appendChild(notice);
 
     const textarea = document.createElement("textarea");
-    textarea.className = "pwrh-textarea";
+    textarea.className = "pwg-textarea";
     textarea.rows = 3;
     textarea.placeholder = "예: 영문, 숫자, 특수문자 조합 8자 이상\n동일 문자 연속 불가";
     body.appendChild(textarea);
 
     const errorMsg = document.createElement("div");
-    errorMsg.className = "pwrh-error";
+    errorMsg.className = "pwg-error";
     body.appendChild(errorMsg);
 
     const actions = document.createElement("div");
-    actions.className = "pwrh-actions";
+    actions.className = "pwg-actions";
 
     const saveBtn = document.createElement("button");
     saveBtn.type = "button";
-    saveBtn.className = "pwrh-save-btn";
+    saveBtn.className = "pwg-save-btn";
     saveBtn.textContent = "저장";
 
     saveBtn.addEventListener("click", () => {
@@ -843,11 +764,11 @@
       const restored = record.deletedRules.filter((r) => extractedSet.has(r));
       if (restored.length > 0) {
         const restoredSet = new Set(restored);
-        record = await writeDomainRecord(domain, {
-          ...record,
-          rules: Array.from(new Set([...record.rules, ...restored])),
-          deletedRules: record.deletedRules.filter((r) => !restoredSet.has(r))
-        });
+        record = await updateDomainRecord(domain, (current) => ({
+          ...current,
+          rules: uniqueStringList([...current.rules, ...restored]),
+          deletedRules: current.deletedRules.filter((r) => !restoredSet.has(r))
+        }));
       }
     }
 
@@ -867,21 +788,21 @@
     if (activeExtracted.length > 0 && !areRuleSetsEqual(record.rules, activeExtracted)) {
       if (isPasswordChangeOrSignupContext(input)) {
         // Promote new rules officially in signup/change/reset context.
-        const promoted = await writeDomainRecord(domain, {
-          ...record,
-          rules: Array.from(new Set(activeExtracted)),
+        const promoted = await updateDomainRecord(domain, (current) => ({
+          ...current,
+          rules: uniqueStringList(activeExtracted),
           pendingRules: [],
           updatedAt: getTodayDateString()
-        });
+        }));
         return { record: promoted, showPendingNotice: false };
       }
 
       // Normal login context: preserve baseline rules & updatedAt, store pendingRules.
       if (!areRuleSetsEqual(record.pendingRules, activeExtracted)) {
-        record = await writeDomainRecord(domain, {
-          ...record,
-          pendingRules: Array.from(new Set(activeExtracted))
-        });
+        record = await updateDomainRecord(domain, (current) => ({
+          ...current,
+          pendingRules: uniqueStringList(activeExtracted)
+        }));
       }
 
       if (!hasNotifiedPendingInSession(domain)) {
