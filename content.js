@@ -63,7 +63,16 @@
 
   const notifiedPendingDomainsInMemory = new Set();
   let popupEl = null;
+  let popupBodyEl = null;
+  let activeInput = null;
+  let activeDomain = "";
+  let activeSavedPosition = null;
+  let activeSnapshot = "";
   let hasUserDragged = false;
+  let viewportRafId = 0;
+  let dynamicObserver = null;
+  let dynamicRefreshTimer = 0;
+  let dynamicInputListenerTarget = null;
 
   function resolveCanonicalDomain(allRecords, domain) {
     if (allRecords && allRecords[domain]) {
@@ -144,8 +153,45 @@
     }
   }
 
-  function containsRuleKeyword(sentence) {
-    return RULE_KEYWORDS.some((keyword) => sentence.includes(keyword));
+  const STRONG_RULE_PATTERNS = [
+    /\d+\s*자리?\s*(이상|이하|이내|미만|초과)/,
+    /\d+\s*[~\-～]\s*\d+\s*자리?/,
+    /(영문|대문자|소문자|숫자|특수문자).{0,24}(조합|포함|혼용|혼합|사용|필수|이상)/,
+    /(조합|포함|혼용|혼합).{0,24}(영문|대문자|소문자|숫자|특수문자)/,
+    /(연속|동일|반복).{0,20}(문자|숫자|금지|불가|제한)/,
+    /(문자|숫자).{0,16}(연속|동일|반복).{0,16}(불가|금지|제한)/,
+    /(공백|스페이스|띄어쓰기).{0,16}(불가|금지|제외|안\s*됨)/,
+    /(아이디|id|생년월일|전화번호|휴대폰|연락처|개인정보).{0,24}(동일|포함|사용).{0,16}(불가|금지|제한|안\s*됨)/i,
+    /(at least|minimum|characters|uppercase|lowercase|special character|number)/i
+  ];
+
+  const EMPTY_VALIDATION_PATTERN =
+    /(입력해\s*주세요|입력하세요|확인해\s*주세요|일치하지\s*않습니다|틀렸습니다|필수\s*입력|필수\s*항목|필수\s*입니다)/;
+
+  const NON_RULE_LABEL_PATTERN =
+    /^(비밀번호|새 비밀번호|현재 비밀번호|비밀번호 확인|비밀번호 찾기|비밀번호 변경|비밀번호 재설정|본인\s*확인|본인\s*인증|로그인|회원가입)[.:!\s]*$/;
+
+  function isLikelyPasswordRule(sentence) {
+    const text = normalizeText(sentence);
+    if (text.length < 4 || text.length > 140) {
+      return false;
+    }
+    if (NON_RULE_LABEL_PATTERN.test(text)) {
+      return false;
+    }
+
+    const hasStrongRule = STRONG_RULE_PATTERNS.some((pattern) => pattern.test(text));
+    if (EMPTY_VALIDATION_PATTERN.test(text) && !hasStrongRule) {
+      return false;
+    }
+    if (hasStrongRule) {
+      return true;
+    }
+
+    // Fallback: require explicit password context alongside a rule keyword.
+    const hasPasswordContext = /(비밀번호|패스워드|password)/i.test(text);
+    const hasKeyword = RULE_KEYWORDS.some((keyword) => text.includes(keyword));
+    return hasPasswordContext && hasKeyword;
   }
 
   function extractSentencesFromText(rawText) {
@@ -153,11 +199,34 @@
       return [];
     }
     const candidates = rawText
-      .split(/[\n\r]+|(?<=[.!?])\s+|[·•]/)
-      .map(normalizeText)
-      .filter((segment) => segment.length >= 4 && segment.length <= 120);
+      .split(/[\n\r]+|(?<=[.!?])\s+|[·•※]/)
+      .map((segment) => normalizeText(segment).replace(/^[-*]\s+/, ""))
+      .filter((segment) => segment.length >= 4 && segment.length <= 140);
 
-    return candidates.filter(containsRuleKeyword);
+    return candidates.filter(isLikelyPasswordRule);
+  }
+
+  function isExcludedElement(el) {
+    if (!el || !(el instanceof Element)) {
+      return true;
+    }
+    if (el.closest(`#${POPUP_ID}`)) {
+      return true;
+    }
+    return Boolean(el.closest("script, style, noscript, template, svg"));
+  }
+
+  function walkAncestorContainers(input, maxDepth, maxTextLength) {
+    const ancestors = [];
+    let current = input.parentElement;
+    for (let depth = 0; depth < maxDepth && current && current !== document.body; depth += 1) {
+      if ((current.textContent || "").length > maxTextLength) {
+        break;
+      }
+      ancestors.push(current);
+      current = current.parentElement;
+    }
+    return ancestors;
   }
 
   function collectCandidateElements(input) {
@@ -187,25 +256,35 @@
       elements.add(parentLabel);
     }
 
-    let container = input.parentElement;
-    for (let depth = 0; depth < 3 && container && container !== document.body; depth += 1) {
-      const textLen = (container.textContent || "").length;
-      if (textLen > 1500) {
-        break;
+    const ancestors = walkAncestorContainers(input, 5, 3500);
+    ancestors.forEach((container) => {
+      if ((container.textContent || "").length <= 1800) {
+        elements.add(container);
       }
-      elements.add(container);
       const hintNodes = container.querySelectorAll(
-        "p, span, div, li, small, label, [role='alert']"
+        "p, span, div, li, small, label, strong, em, [role='alert'], [aria-live]"
       );
       hintNodes.forEach((node) => {
-        if (!node.closest(`#${POPUP_ID}`)) {
+        if (!isExcludedElement(node)) {
           elements.add(node);
         }
       });
-      container = container.parentElement;
+    });
+
+    // Also inspect dedicated rule/guide/alert elements within the form or nearest SPA section.
+    const scopeRoot = input.closest("form, fieldset") || ancestors[ancestors.length - 1];
+    if (scopeRoot) {
+      const scopedGuides = scopeRoot.querySelectorAll(
+        "[role='alert'], [aria-live], [class*='pw'], [class*='pass'], [class*='rule'], [class*='guide'], [class*='hint'], [class*='valid'], [class*='error'], [class*='info'], [class*='notice']"
+      );
+      scopedGuides.forEach((node) => {
+        if (!isExcludedElement(node) && (node.textContent || "").length <= 800) {
+          elements.add(node);
+        }
+      });
     }
 
-    return Array.from(elements).filter((el) => !el.closest(`#${POPUP_ID}`));
+    return Array.from(elements).filter((el) => !isExcludedElement(el));
   }
 
   function stripTrailingPunctuation(text) {
@@ -231,10 +310,10 @@
       }
     }
 
-    const minMatch = cleanShort.match(/^(\d+)자 이상$/);
-    const maxMatch = cleanShort.match(/^(\d+)자 이하$/);
+    const minMatch = cleanShort.match(/^(\d+)자리? 이상$/);
+    const maxMatch = cleanShort.match(/^(\d+)자리? 이하$/);
     if (minMatch || maxMatch) {
-      const rangeRegex = /(\d+)\s*[~\-～]\s*(\d+)\s*자/g;
+      const rangeRegex = /(\d+)\s*[~\-～]\s*(\d+)\s*자리?/g;
       let rangeMatch = rangeRegex.exec(cleanLong);
       while (rangeMatch) {
         if (minMatch && rangeMatch[1] === minMatch[1]) {
@@ -304,6 +383,13 @@
       addRule(`입력 형식 제한(pattern): ${patternAttr.trim().slice(0, 120)}`);
     }
 
+    ["placeholder", "title"].forEach((attrName) => {
+      const attrVal = input.getAttribute(attrName);
+      if (attrVal) {
+        extractSentencesFromText(attrVal).forEach(addRule);
+      }
+    });
+
     const candidateElements = collectCandidateElements(input);
     candidateElements.forEach((el) => {
       if (el.querySelector("input, textarea, select") && el.children.length > 3) {
@@ -363,6 +449,11 @@
     };
   }
 
+  function setPopupCoordinates(el, left, top) {
+    el.style.left = `${left}px`;
+    el.style.top = `${top}px`;
+  }
+
   function applyPopupPosition(input, savedPosition) {
     if (!popupEl || hasUserDragged) {
       return;
@@ -383,8 +474,7 @@
         popupWidth,
         popupHeight
       );
-      popupEl.style.left = `${restored.left}px`;
-      popupEl.style.top = `${restored.top}px`;
+      setPopupCoordinates(popupEl, restored.left, restored.top);
       return;
     }
 
@@ -397,8 +487,47 @@
     }
 
     const clamped = clampPosition(preferredLeft, preferredTop, popupWidth, popupHeight);
-    popupEl.style.left = `${clamped.left}px`;
-    popupEl.style.top = `${clamped.top}px`;
+    setPopupCoordinates(popupEl, clamped.left, clamped.top);
+  }
+
+  function clampPopupToViewport() {
+    if (!popupEl) {
+      return;
+    }
+    const rect = popupEl.getBoundingClientRect();
+    const clamped = clampPosition(rect.left, rect.top, rect.width || 310, rect.height || 180);
+    setPopupCoordinates(popupEl, clamped.left, clamped.top);
+  }
+
+  function scheduleViewportAdjustment(reason) {
+    if (!popupEl || viewportRafId) {
+      return;
+    }
+    viewportRafId = window.requestAnimationFrame(() => {
+      viewportRafId = 0;
+      if (!popupEl) {
+        return;
+      }
+      if (
+        reason === "scroll" &&
+        !hasUserDragged &&
+        !activeSavedPosition &&
+        activeInput &&
+        activeInput.isConnected
+      ) {
+        applyPopupPosition(activeInput, null);
+        return;
+      }
+      clampPopupToViewport();
+    });
+  }
+
+  function handleWindowResize() {
+    scheduleViewportAdjustment("resize");
+  }
+
+  function handleWindowScroll() {
+    scheduleViewportAdjustment("scroll");
   }
 
   function makeDraggable(headerEl, containerEl, domain) {
@@ -431,7 +560,9 @@
       document.removeEventListener("mouseup", onMouseUp);
 
       const rect = containerEl.getBoundingClientRect();
-      savePopupPosition(domain, { left: rect.left, top: rect.top });
+      const nextPos = { left: rect.left, top: rect.top };
+      activeSavedPosition = nextPos;
+      savePopupPosition(domain, nextPos);
     }
 
     headerEl.addEventListener("mousedown", (event) => {
@@ -450,11 +581,120 @@
     });
   }
 
+  function stopDynamicRuleTracking() {
+    if (dynamicRefreshTimer) {
+      window.clearTimeout(dynamicRefreshTimer);
+      dynamicRefreshTimer = 0;
+    }
+    if (dynamicObserver) {
+      dynamicObserver.disconnect();
+      dynamicObserver = null;
+    }
+    if (dynamicInputListenerTarget) {
+      dynamicInputListenerTarget.removeEventListener("input", scheduleDynamicRuleRefresh);
+      dynamicInputListenerTarget = null;
+    }
+  }
+
+  function isUserEditingInPopup() {
+    if (!popupEl) {
+      return false;
+    }
+    if (popupEl.querySelector(".pwg-rule-editing, .pwg-add-rule-row input")) {
+      return true;
+    }
+    const manualTextarea = popupEl.querySelector(".pwg-textarea");
+    return Boolean(manualTextarea && manualTextarea.value.trim().length > 0);
+  }
+
+  function getRecordSnapshot(record) {
+    return JSON.stringify({
+      rules: record ? record.rules : [],
+      pendingRules: record ? record.pendingRules : []
+    });
+  }
+
+  function scheduleDynamicRuleRefresh() {
+    if (!popupEl || !activeInput || !activeDomain) {
+      return;
+    }
+    if (dynamicRefreshTimer) {
+      window.clearTimeout(dynamicRefreshTimer);
+    }
+    dynamicRefreshTimer = window.setTimeout(async () => {
+      dynamicRefreshTimer = 0;
+      if (!popupEl || !popupBodyEl || !activeInput || !activeInput.isConnected || isUserEditingInPopup()) {
+        return;
+      }
+      const { record, showPendingNotice } = await processDomainRules(activeDomain, activeInput);
+      const nextSnapshot = getRecordSnapshot(record);
+      if (nextSnapshot === activeSnapshot && !showPendingNotice) {
+        return;
+      }
+      activeSnapshot = nextSnapshot;
+      activeSavedPosition = record.popupPosition;
+      if (record.rules.length > 0) {
+        renderSavedRulesView(popupBodyEl, record, activeInput, { showPendingNotice });
+        applyPopupPosition(activeInput, record.popupPosition);
+      }
+    }, 250);
+  }
+
+  function startDynamicRuleTracking(input) {
+    stopDynamicRuleTracking();
+    if (!input || !input.isConnected) {
+      return;
+    }
+
+    dynamicInputListenerTarget = input;
+    // Listen only as a re-scan trigger; never read input.value.
+    input.addEventListener("input", scheduleDynamicRuleRefresh);
+
+    const ancestors = walkAncestorContainers(input, 4, 3500);
+    const observeTarget =
+      input.closest("form, fieldset") ||
+      ancestors[ancestors.length - 1] ||
+      input.parentElement ||
+      document.body;
+    if (!observeTarget) {
+      return;
+    }
+
+    dynamicObserver = new MutationObserver((mutations) => {
+      const hasExternalMutation = mutations.some((mutation) => {
+        const targetEl =
+          mutation.target instanceof Element ? mutation.target : mutation.target.parentElement;
+        return !targetEl || !targetEl.closest(`#${POPUP_ID}`);
+      });
+      if (hasExternalMutation) {
+        scheduleDynamicRuleRefresh();
+      }
+    });
+
+    dynamicObserver.observe(observeTarget, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["class", "style", "hidden", "aria-hidden"]
+    });
+  }
+
   function removePopup() {
+    stopDynamicRuleTracking();
+    if (viewportRafId) {
+      window.cancelAnimationFrame(viewportRafId);
+      viewportRafId = 0;
+    }
     if (popupEl && popupEl.parentNode) {
       popupEl.parentNode.removeChild(popupEl);
     }
     popupEl = null;
+    popupBodyEl = null;
+    activeInput = null;
+    activeDomain = "";
+    activeSavedPosition = null;
+    activeSnapshot = "";
     hasUserDragged = false;
   }
 
@@ -503,6 +743,7 @@
 
     makeDraggable(header, container, domain);
     popupEl = container;
+    popupBodyEl = body;
     return { container, body };
   }
 
@@ -830,15 +1071,20 @@
 
     const { record, showPendingNotice } = await processDomainRules(domain, input);
     const { body } = createPopupShell(domain);
+    activeInput = input;
+    activeDomain = domain;
+    activeSavedPosition = record.popupPosition;
+    activeSnapshot = getRecordSnapshot(record);
 
     if (record.rules.length > 0) {
       renderSavedRulesView(body, record, input, { showPendingNotice });
       applyPopupPosition(input, record.popupPosition);
-      return;
+    } else {
+      renderManualInputView(body, domain, input);
+      applyPopupPosition(input, record.popupPosition);
     }
 
-    renderManualInputView(body, domain, input);
-    applyPopupPosition(input, record.popupPosition);
+    startDynamicRuleTracking(input);
   }
 
   function bindPasswordInput(input) {
@@ -886,6 +1132,8 @@
     });
   }
 
+  window.addEventListener("resize", handleWindowResize, { passive: true });
+  window.addEventListener("scroll", handleWindowScroll, { passive: true, capture: true });
   scanPasswordInputs(document);
   observeDynamicForms();
 })();
