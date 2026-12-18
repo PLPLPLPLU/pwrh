@@ -206,14 +206,40 @@
     return candidates.filter(isLikelyPasswordRule);
   }
 
-  function isExcludedElement(el) {
+  function isElementVisible(el) {
+    if (!el || !(el instanceof Element)) {
+      return false;
+    }
+    if (el.closest("[hidden]")) {
+      return false;
+    }
+    if (typeof el.checkVisibility === "function") {
+      return el.checkVisibility({ checkVisibilityCSS: true });
+    }
+    const style = window.getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden") {
+      return false;
+    }
+    return el.getClientRects().length > 0;
+  }
+
+  function isExcludedElement(el, ownForm) {
     if (!el || !(el instanceof Element)) {
       return true;
     }
     if (el.closest(`#${POPUP_ID}`)) {
       return true;
     }
-    return Boolean(el.closest("script, style, noscript, template, svg"));
+    if (el.closest("script, style, noscript, template, svg")) {
+      return true;
+    }
+    if (ownForm) {
+      const elForm = el.closest("form");
+      if (elForm && elForm !== ownForm) {
+        return true;
+      }
+    }
+    return !isElementVisible(el);
   }
 
   function walkAncestorContainers(input, maxDepth, maxTextLength) {
@@ -231,6 +257,7 @@
 
   function collectCandidateElements(input) {
     const elements = new Set();
+    const ownForm = input.closest("form");
 
     const describedBy = input.getAttribute("aria-describedby");
     if (describedBy) {
@@ -265,7 +292,7 @@
         "p, span, div, li, small, label, strong, em, [role='alert'], [aria-live]"
       );
       hintNodes.forEach((node) => {
-        if (!isExcludedElement(node)) {
+        if (!isExcludedElement(node, ownForm)) {
           elements.add(node);
         }
       });
@@ -278,13 +305,13 @@
         "[role='alert'], [aria-live], [class*='pw'], [class*='pass'], [class*='rule'], [class*='guide'], [class*='hint'], [class*='valid'], [class*='error'], [class*='info'], [class*='notice']"
       );
       scopedGuides.forEach((node) => {
-        if (!isExcludedElement(node) && (node.textContent || "").length <= 800) {
+        if (!isExcludedElement(node, ownForm) && (node.textContent || "").length <= 800) {
           elements.add(node);
         }
       });
     }
 
-    return Array.from(elements).filter((el) => !isExcludedElement(el));
+    return Array.from(elements).filter((el) => !isExcludedElement(el, ownForm));
   }
 
   function stripTrailingPunctuation(text) {
@@ -390,12 +417,17 @@
       }
     });
 
+    const ownForm = input.closest("form");
     const candidateElements = collectCandidateElements(input);
     candidateElements.forEach((el) => {
       if (el.querySelector("input, textarea, select") && el.children.length > 3) {
         return;
       }
-      const sentences = extractSentencesFromText(el.textContent || "");
+      if (ownForm && !el.closest("form") && el.querySelector("form")) {
+        return;
+      }
+      const rawText = typeof el.innerText === "string" ? el.innerText : el.textContent || "";
+      const sentences = extractSentencesFromText(rawText);
       sentences.forEach(addRule);
     });
 
